@@ -209,7 +209,7 @@ async function main() {
     .description(
       "Generate a complete classic WordPress site (theme + content model + feature plugins + seeded sample content) from a prompt, using Cerebras + Qwen3-Coder."
     )
-    .version("0.2.0");
+    .version("0.3.0");
 
   program
     .command("generate", { isDefault: true })

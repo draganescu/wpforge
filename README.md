@@ -48,6 +48,13 @@ The pipeline is sequential only where there's a real data dependency, then maxim
                             (base64 JSON payload; images bundled as plugin assets and
                             sideloaded into the media library on activation)
 6. Assemble   (deterministic)  write wp-content/ tree + INSTALL.md (+ optional zip)
+7. Verify     (deterministic, headless)  boot the written site in WordPress Playground:
+                            a boot failure surfaces the exact PHP fatal instead of
+                            shipping silently broken; on a clean boot a layout audit
+                            sweeps every template surface (computed styles, no LLM)
+                            and appends targeted CSS fixes for structural defects —
+                            out-of-flow content, footer overlap, horizontal overflow,
+                            empty bands, underfilled grids. Skip with --no-verify.
 ```
 
 Coherence across the parallel calls comes from a **theme contract**. A small **fixed functional core** of class names is plumbing that the hand‑written helpers, feature plugins and scripts all depend on (`.container`, `.wpforge-form`, `.post-thumbnail`, `.nav-menu`, `.reveal`, …) — the design styles these but never renames them. Everything visual beyond that (heroes, bands, cards, editorial columns) is a **class vocabulary the design step invents per site**, and the same step composes a **per‑surface layout plan** so one mind lays out the whole site; every template executes its plan against the generated vocabulary. Template‑tag functions (`*_placeholder`, `*_post_thumbnail`, `*_posted_on`, `*_entry_footer`) live in a hand‑written `inc/wpforge-helpers.php` so they always exist and behave identically. After the fan‑out, a deterministic lint styles any class a template used that the stylesheet missed.
@@ -88,9 +95,18 @@ Options:
 | `--reasoning <effort>` | `low` \| `medium` \| `high` \| `off` — reasoning_effort (default `low` for speed) |
 | `--no-images` | skip AI featured images even when `GEMINI_API_KEY` is set |
 | `--image-model <id>` | Gemini image model (default `gemini-3.1-flash-lite-image`, or `WPFORGE_IMAGE_MODEL`) |
+| `--no-verify` | skip the post-generate boot smoke-test + layout audit (faster) |
 | `--zip` | also produce a `.zip` of `wp-content` |
 | `--dry-run` | run the whole pipeline with a stub model — **no API key needed** (great for hacking on the tool) |
 | `-v, --verbose` | verbose error output |
+
+## `wpforge serve` — preview any output
+
+```bash
+wpforge serve ./output/lady-factory       # no API keys needed
+```
+
+Boots the generated site in [WordPress Playground](https://wordpress.github.io/wordpress-playground/) (PHP-WASM + SQLite — no local WordPress install) and keeps it running: theme and plugins activated in the right order, sample content seeded, admin auto-logged-in. Boots with `WP_DEBUG` + `WP_DEBUG_DISPLAY` on by default, so a PHP error in generated code shows the actual fatal instead of WordPress's generic critical-error page — pass `--no-debug` for a clean demo boot. `--port` and `--wp` work as in `fix`.
 
 ## `wpforge fix` — a vision-driven visual repair pass
 
@@ -99,6 +115,8 @@ The coder model writes CSS blind — it never sees the rendered page. `wpforge f
 ```bash
 wpforge fix ./output/lady-factory        # needs GEMINI_API_KEY
 ```
+
+Before any vision call, `fix` runs the same **deterministic layout audit** as the post-generate verify step and applies its structural fixes outright — so the vision passes are spent on defects that actually need eyes, not on out-of-flow containers or empty bands a computed-style sweep can catch.
 
 What it does:
 
