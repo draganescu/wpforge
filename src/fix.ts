@@ -10,6 +10,7 @@ import path from "node:path";
 import type { Config } from "./config";
 import { VisionModel, type VisualDefect } from "./vision";
 import {
+  auditTargets,
   capture,
   ensureBlueprint,
   launchBrowser,
@@ -18,6 +19,7 @@ import {
   startServer,
   type Shot,
 } from "./preview";
+import { buildAuditCss } from "./audit";
 import { pLimit, log } from "./util";
 
 const MAX_PATCHES = 2;
@@ -30,6 +32,7 @@ interface Manifest {
 
 export interface FixReport {
   screenshots: string[];
+  layoutFixes: number;
   defectsFound: number;
   patchesApplied: number;
   remaining: number;
@@ -93,7 +96,23 @@ export async function runFix(cfg: Config, outDir: string): Promise<FixReport> {
   let lastDefects: VisualDefect[] = [];
   let shots: Shot[] = [];
 
+  let auditFixCount = 0;
   try {
+    // Deterministic structural pass FIRST — fix the correctness bugs a vision
+    // model can't reliably see (out-of-flow content, overflow, empty voids)
+    // before spending vision on taste.
+    log.step("Auditing layout (deterministic)");
+    const audit = await auditTargets(browser, server.baseUrl, targets, note);
+    const auditCss = buildAuditCss(audit.fixesBySurface);
+    auditFixCount = new Set(audit.fixesBySurface.flatMap((s) => s.fixes.map((f) => `${f.selector}::${f.kind}`))).size;
+    if (auditCss) {
+      fs.writeFileSync(cssPath, fs.readFileSync(cssPath, "utf8").trimEnd() + "\n" + auditCss);
+      log.ok(`applied ${auditFixCount} deterministic layout fix(es)`);
+    } else {
+      log.info("layout audit: no structural defects");
+    }
+    for (const r of audit.reports) log.warn(`${r.kind}: ${r.detail}`);
+
     log.step(`Capturing ${targets.length} template surfaces`);
     shots = await capture(browser, server.baseUrl, targets, shotDir, note);
     for (const s of shots) log.ok(`shot ${s.surface} → ${path.basename(s.path)}`);
@@ -163,6 +182,7 @@ export async function runFix(cfg: Config, outDir: string): Promise<FixReport> {
 
     return {
       screenshots: shots.map((s) => s.path),
+      layoutFixes: auditFixCount,
       defectsFound: firstCount,
       patchesApplied,
       remaining: glaring(lastDefects).length,

@@ -13,6 +13,7 @@ import { DryModel } from "./dryModel";
 import { forge } from "./pipeline";
 import { writeForge } from "./assemble";
 import { runFix } from "./fix";
+import { hardenOutput } from "./verify";
 import { ensureBlueprint, startServer } from "./preview";
 import { log } from "./util";
 
@@ -29,6 +30,7 @@ async function runGenerate(prompt: string, opts: Record<string, unknown>): Promi
     zip: Boolean(opts.zip),
     images: opts.images !== false, // commander sets images:false for --no-images
     imageModel: opts.imageModel as string | undefined,
+    verify: opts.verify !== false, // commander sets verify:false for --no-verify
   };
 
   const cfg = resolveConfig(overrides);
@@ -54,6 +56,31 @@ async function runGenerate(prompt: string, opts: Record<string, unknown>): Promi
   const t0 = Date.now();
   const result = await forge(model, cfg, prompt);
   const written = writeForge(result, cfg);
+
+  // Belt: boot the written site and auto-fix structural layout defects
+  // deterministically (out-of-flow content, overflow, empty voids) before we
+  // call it done. Foundation guards already shipped in the stylesheet; this
+  // catches the site-specific violations. Skip with --no-verify.
+  if (cfg.verify) {
+    log.step("Verifying in WordPress Playground (boot smoke-test + layout audit)");
+    try {
+      const h = await hardenOutput(cfg, written.outDir);
+      if (h.bootError) {
+        log.err(`the generated site FAILS TO BOOT — it has a code error and will not work as-is:`);
+        log.err(`    ${h.bootError}`);
+        log.warn(`fix the error above in ${written.outDir}, then re-run 'wpforge fix' to verify.`);
+      } else if (h.fixCount) {
+        log.ok(`booted clean; applied ${h.fixCount} deterministic layout fix(es) to style.css`);
+      } else {
+        log.ok("booted clean; layout audit found no structural defects");
+      }
+      if (!h.bootError && h.reports.length) {
+        log.info(`${h.reports.length} finding(s) reported (e.g. contrast) — run 'wpforge fix ${written.outDir}' to address them`);
+      }
+    } catch (e) {
+      log.warn(`layout verify skipped: ${(e as Error)?.message ?? e}`);
+    }
+  }
   const wallMs = Date.now() - t0;
 
   // Summary
@@ -112,6 +139,7 @@ async function runFixCommand(dir: string, opts: Record<string, unknown>): Promis
   console.log(
     "  " +
       [
+        `${pc.bold(String(report.layoutFixes))} deterministic layout fixes`,
         `${pc.bold(String(report.screenshots.length))} surfaces shot`,
         `${pc.bold(String(report.defectsFound))} glaring defects`,
         `${pc.bold(String(report.patchesApplied))} CSS fix pass(es)`,
@@ -138,7 +166,7 @@ async function runServeCommand(dir: string, opts: Record<string, unknown>): Prom
   log.banner("wpforge ⚒  preview server");
   log.info(`serving: ${dir}`);
   const blueprint = ensureBlueprint(dir);
-  const server = await startServer(dir, blueprint, { port: cfg.port, wp: cfg.wp, verbose: cfg.verbose });
+  const server = await startServer(dir, blueprint, { port: cfg.port, wp: cfg.wp, verbose: cfg.verbose, debug: opts.debug !== false });
 
   log.ok(`WordPress running at ${server.baseUrl}`);
   log.info("Theme + plugins are activated in the right order and the sample content is seeded automatically — nothing to enable by hand.");
@@ -180,6 +208,7 @@ async function main() {
     .option("--zip", "also produce a .zip of wp-content", false)
     .option("--no-images", "skip AI featured-image generation even when GEMINI_API_KEY is set")
     .option("--image-model <id>", "Gemini image model id (default: env WPFORGE_IMAGE_MODEL or gemini-3.1-flash-lite-image)")
+    .option("--no-verify", "skip the post-generate layout audit + deterministic hardening (faster)")
     .option("--dry-run", "run the whole pipeline with a stub model (no API key needed)", false)
     .option("-v, --verbose", "verbose error output", false)
     .action(async (words: string[], opts: Record<string, unknown>) => {
@@ -198,6 +227,7 @@ async function main() {
     .argument("<dir>", "an output directory produced by wpforge (contains wp-content/)")
     .option("--port <n>", "preview port (default 9400; auto-bumps if busy)", (v) => parseInt(v, 10))
     .option("--wp <version>", "WordPress version for the preview (default: latest)")
+    .option("--no-debug", "boot without WP_DEBUG (on by default, so PHP fatals and notices are shown, not the generic critical-error page)")
     .option("-v, --verbose", "stream Playground logs", false)
     .action(async (dir: string, opts: Record<string, unknown>) => {
       await runServeCommand(dir, opts);

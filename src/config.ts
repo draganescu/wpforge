@@ -30,6 +30,8 @@ export interface Config {
   port: number;
   /** WordPress version for the Playground preview (default: latest) */
   wp?: string;
+  /** after generating, boot + audit + auto-harden the site's layout (belt) */
+  verify: boolean;
 }
 
 /** Minimal .env loader (no dependency). Only sets keys not already in env. */
@@ -69,6 +71,7 @@ export interface CliOverrides {
   visionModel?: string;
   port?: number;
   wp?: string;
+  verify?: boolean;
 }
 
 export function resolveConfig(
@@ -110,5 +113,6 @@ export function resolveConfig(
     visionModel: overrides.visionModel ?? process.env.WPFORGE_VISION_MODEL ?? "gemini-2.5-flash",
     port: overrides.port ?? (Number(process.env.WPFORGE_PREVIEW_PORT ?? "9400") || 9400),
     wp: overrides.wp ?? process.env.WPFORGE_WP_VERSION,
+    verify: (overrides.verify ?? true) && !dryRun,
   };
 }

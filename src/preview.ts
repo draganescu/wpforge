@@ -11,6 +11,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
+import { runAudit, type LayoutFix, type LayoutReport } from "./audit";
 
 // ─── Blueprint (deterministic per output) ───────────────────────────────────
 export interface PreviewBlueprint {
@@ -127,8 +128,10 @@ export interface Server {
   stop: () => void;
 }
 
-/** Bind-test the preferred port; if it's busy (other Playground servers,
- *  leftover workers), let the OS pick a free one. Avoids EADDRINUSE crashes. */
+/** Bind-test the preferred port; if it's busy (another Playground server, a
+ *  leftover worker), let the OS pick a free one. Avoids EADDRINUSE crashes.
+ *  Binds on all interfaces (no host) to match how Playground listens (::) —
+ *  pinning 127.0.0.1 would miss a server already holding :::<port>. */
 function getFreePort(preferred: number): Promise<number> {
   const tryBind = (p: number) =>
     new Promise<number | null>((resolve) => {
@@ -139,7 +142,7 @@ function getFreePort(preferred: number): Promise<number> {
         const chosen = typeof addr === "object" && addr ? addr.port : p;
         s.close(() => resolve(chosen));
       });
-      s.listen(p, "127.0.0.1");
+      s.listen(p);
     });
   return tryBind(preferred).then((p) => p ?? tryBind(0).then((r) => r as number));
 }
@@ -151,7 +154,7 @@ function getFreePort(preferred: number): Promise<number> {
 export async function startServer(
   outDir: string,
   blueprintPath: string,
-  opts: { port?: number; wp?: string; verbose?: boolean } = {}
+  opts: { port?: number; wp?: string; verbose?: boolean; debug?: boolean } = {}
 ): Promise<Server> {
   const wpContent = path.join(outDir, "wp-content");
   const themesDir = path.join(wpContent, "themes");
@@ -180,10 +183,18 @@ export async function startServer(
     blueprintPath,
     ...(opts.wp ? ["--wp", opts.wp] : []),
     ...mounts,
+    // WP_DEBUG must come AFTER the mounts (its array flag would otherwise eat them).
+    ...(opts.debug ? ["--define-bool", "WP_DEBUG", "true", "--define-bool", "WP_DEBUG_DISPLAY", "true"] : []),
   ];
 
   const proc = spawn("node", args, { stdio: ["ignore", "pipe", "pipe"] });
   return await waitForReady(proc, port, !!opts.verbose);
+}
+
+/** Pull a PHP fatal out of Playground's boot output, if present. */
+export function extractPhpFatal(text: string): string | null {
+  const m = text.match(/(?:Fatal error:\s*)?Uncaught [A-Za-z]+Error:[^\n<]{0,200}/i) || text.match(/Fatal error:[^\n<]{0,200}/i);
+  return m ? m[0].replace(/\s+/g, " ").trim() : null;
 }
 
 function waitForReady(proc: ChildProcess, port: number, verbose: boolean): Promise<Server> {
@@ -222,7 +233,8 @@ function waitForReady(proc: ChildProcess, port: number, verbose: boolean): Promi
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        reject(new Error(`Playground exited (code ${code}) before ready.\n${out.slice(-500)}`));
+        const fatal = extractPhpFatal(out);
+        reject(new Error(`Playground exited (code ${code}) before ready.${fatal ? "\nPHP: " + fatal : "\n" + out.slice(-400)}`));
       }
     });
   });
@@ -374,6 +386,39 @@ export async function capture(
   }
   await page.close();
   return shots;
+}
+
+/** Deterministic layout audit across the template surfaces — no screenshots,
+ *  no LLM. Navigates each surface, forces the resting layout (reveal motion,
+ *  drop the admin bar), and measures computed defects. Returns the fixes keyed
+ *  by surface plus the reported (non-auto-fixable) findings. */
+export async function auditTargets(
+  browser: Browser,
+  baseUrl: string,
+  targets: PreviewTarget[],
+  onNote?: (msg: string) => void
+): Promise<{ fixesBySurface: { surface: string; fixes: LayoutFix[] }[]; reports: LayoutReport[] }> {
+  const page = await browser.newPage();
+  await page.setCacheEnabled(false);
+  await page.goto(baseUrl + "/wp-admin/", { waitUntil: "networkidle2", timeout: 60_000 }).catch(() => {});
+  const fixesBySurface: { surface: string; fixes: LayoutFix[] }[] = [];
+  const reports: LayoutReport[] = [];
+  for (const t of targets) {
+    const url = await resolveUrl(page, baseUrl, t);
+    if (!url) continue;
+    try {
+      await page.setViewport({ width: t.viewport.width, height: t.viewport.height });
+      await page.goto(url, { waitUntil: "networkidle2", timeout: 30_000 });
+      await page.evaluate(PREP_FN);
+      const res = await runAudit(page);
+      if (res.fixes.length) fixesBySurface.push({ surface: t.surface, fixes: res.fixes });
+      for (const r of res.reports) reports.push(r);
+    } catch (e) {
+      onNote?.(`audit ${t.surface} failed: ${(e as Error)?.message ?? e}`);
+    }
+  }
+  await page.close();
+  return { fixesBySurface, reports };
 }
 
 /** Re-screenshot specific surfaces after a CSS patch, on the SAME running
