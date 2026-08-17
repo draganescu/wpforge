@@ -196,7 +196,11 @@ const PHP_FUNCTION_TYPOS: Record<string, string> = {
 export function hardenPhpFunctionNames(php: string): string {
   let out = php;
   for (const [bad, good] of Object.entries(PHP_FUNCTION_TYPOS)) {
-    out = out.replace(new RegExp(`\\b${bad}\\s*\\(`, "g"), `${good}(`);
+    // Never rewrite a DEFINITION (`function load_theme_text_domain(`): if the
+    // model shipped a function_exists-guarded polyfill, renaming the definition
+    // but not the guard string would manufacture a redeclare fatal. Call sites
+    // still get rewritten to the real WP function, which always exists.
+    out = out.replace(new RegExp(`(?<!function\\s{1,5})\\b${bad}\\s*\\(`, "g"), `${good}(`);
   }
   return out;
 }

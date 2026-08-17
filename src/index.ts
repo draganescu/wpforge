@@ -11,7 +11,7 @@ import { loadDotEnv, resolveConfig, type CliOverrides } from "./config";
 import { Cerebras, type Model } from "./cerebras";
 import { DryModel } from "./dryModel";
 import { forge } from "./pipeline";
-import { writeForge } from "./assemble";
+import { tryZip, writeForge } from "./assemble";
 import { runFix } from "./fix";
 import { hardenOutput } from "./verify";
 import { ensureBlueprint, startServer } from "./preview";
@@ -56,6 +56,9 @@ async function runGenerate(prompt: string, opts: Record<string, unknown>): Promi
   const t0 = Date.now();
   const result = await forge(model, cfg, prompt);
   const written = writeForge(result, cfg);
+  // Generation wall-clock only — the verify boot below is timed by its own step,
+  // and folding it in would understate the reported tok/s.
+  const wallMs = Date.now() - t0;
 
   // Belt: boot the written site and auto-fix structural layout defects
   // deterministically (out-of-flow content, overflow, empty voids) before we
@@ -69,19 +72,32 @@ async function runGenerate(prompt: string, opts: Record<string, unknown>): Promi
         log.err(`the generated site FAILS TO BOOT — it has a code error and will not work as-is:`);
         log.err(`    ${h.bootError}`);
         log.warn(`fix the error above in ${written.outDir}, then re-run 'wpforge fix' to verify.`);
+        process.exitCode = 1; // a green exit on a white-screening site would lie to CI
       } else if (h.fixCount) {
         log.ok(`booted clean; applied ${h.fixCount} deterministic layout fix(es) to style.css`);
       } else {
         log.ok("booted clean; layout audit found no structural defects");
       }
-      if (!h.bootError && h.reports.length) {
-        log.info(`${h.reports.length} finding(s) reported (e.g. contrast) — run 'wpforge fix ${written.outDir}' to address them`);
+      const phpErrors = h.reports.filter((r) => r.kind === "php-error");
+      for (const r of phpErrors) {
+        log.err(`template BROKEN: ${r.detail}`);
+      }
+      if (phpErrors.length) {
+        log.warn(`the site boots but ${phpErrors.length} template(s) fatal — run 'wpforge serve ${written.outDir}' to see the exact PHP error`);
+        process.exitCode = 1;
+      }
+      const softReports = h.reports.length - phpErrors.length;
+      if (!h.bootError && softReports > 0) {
+        log.info(`${softReports} finding(s) reported (e.g. contrast) — run 'wpforge fix ${written.outDir}' to address them`);
+      }
+      // The zip (if any) was built before the audit patched style.css — refresh it.
+      if (h.fixCount && cfg.zip && written.zipPath) {
+        tryZip(written.outDir, result.contract.themeSlug);
       }
     } catch (e) {
       log.warn(`layout verify skipped: ${(e as Error)?.message ?? e}`);
     }
   }
-  const wallMs = Date.now() - t0;
 
   // Summary
   const genTokens = result.metrics.reduce((n, m) => n + m.tokens, 0);

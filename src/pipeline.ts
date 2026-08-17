@@ -391,7 +391,10 @@ Tags: classic-theme, custom-menu, featured-images, ${(design.vibe ?? []).join(",
   const foundation = `
 /* wpforge foundation: universal correctness guards */
 *, *::before, *::after { box-sizing: border-box; }
-img, svg, video, iframe, canvas { max-width: 100%; height: auto; }
+/* no height:auto on iframes: they have no intrinsic ratio, so auto would
+   collapse embeds (YouTube, maps) to the 150px default */
+img, svg, video, canvas { max-width: 100%; height: auto; }
+iframe { max-width: 100%; }
 html, body { overflow-x: clip; max-width: 100%; }
 body { position: static; }
 /* .container is contractually the centered max-width wrapper — if the design

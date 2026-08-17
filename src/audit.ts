@@ -10,12 +10,10 @@ export interface LayoutFix {
   kind: "out-of-flow" | "overlap" | "overflow-x" | "void" | "grid-underfill";
   selector: string;
   detail: string;
-  /** deterministic CSS to append that fixes it */
-  css: string;
 }
 
 export interface LayoutReport {
-  kind: "contrast" | "empty-main" | "no-scroll";
+  kind: "contrast" | "empty-main" | "no-scroll" | "php-error";
   selector: string;
   detail: string;
 }
@@ -23,6 +21,8 @@ export interface LayoutReport {
 export interface AuditResult {
   fixes: LayoutFix[];
   reports: LayoutReport[];
+  /** set when the in-page audit crashed — a degraded audit, NOT a clean pass */
+  error?: string;
 }
 
 // Runs entirely in the page. Returns {fixes, reports}. Bounded loops, wrapped in
@@ -52,35 +52,33 @@ const AUDIT_JS = `(() => {
     var candidates = [main].concat(Array.prototype.slice.call(main.querySelectorAll('div,section,article,header,aside'), 0, 300));
     for (var i=0; i<candidates.length; i++){
       var el = candidates[i];
-      if (el === header || (header && header.contains(el))) continue;
+      if (el === header || (header && (header.contains(el) || el.contains(header)))) continue;
       var cs = getComputedStyle(el);
       if (cs.position === 'fixed' || cs.position === 'sticky') {
         var r = el.getBoundingClientRect();
         if (r.height > vh * 0.25 || r.width > vw * 0.6) {
           var s = sel(el);
           push(fixes, 'flow:'+s, { kind:'out-of-flow', selector:s,
-            detail:'content element is position:'+cs.position+' ('+Math.round(r.width)+'x'+Math.round(r.height)+') — out of flow',
-            css: s+'{position:static !important;}' });
+            detail:'content element is position:'+cs.position+' ('+Math.round(r.width)+'x'+Math.round(r.height)+') — out of flow' });
         }
       }
     }
 
-    // ── Horizontal overflow: something is wider than the viewport.
-    var docW = document.documentElement.scrollWidth;
-    if (docW > vw + 2) {
-      var widest = null, widestRight = vw;
-      var all = document.querySelectorAll('body *');
-      for (var j=0; j<all.length && j<2000; j++){
-        var b = all[j].getBoundingClientRect();
-        if (b.width <= vw + 2) continue;
-        if (b.right > widestRight){ widestRight = b.right; widest = all[j]; }
-      }
-      if (widest){
-        var ws = sel(widest);
-        push(fixes, 'ovf:'+ws, { kind:'overflow-x', selector:ws,
-          detail:'element ('+Math.round(widest.getBoundingClientRect().width)+'px) exceeds the '+vw+'px viewport, causing horizontal scroll',
-          css: ws+'{max-width:100% !important;overflow-wrap:break-word;}' });
-      }
+    // ── Horizontal overflow: something is wider than the viewport. The
+    // foundation's overflow-x:clip clamps scrollWidth to the viewport, so the
+    // document-level gate would never fire — measure element rects directly
+    // (rects are unaffected by clip; clipped content is invisible, not fixed).
+    var widest = null, widestRight = vw + 2;
+    var all = document.querySelectorAll('body *');
+    for (var j=0; j<all.length && j<2000; j++){
+      var b = all[j].getBoundingClientRect();
+      if (b.width <= vw + 2) continue;
+      if (b.right > widestRight){ widestRight = b.right; widest = all[j]; }
+    }
+    if (widest){
+      var ws = sel(widest);
+      push(fixes, 'ovf:'+ws, { kind:'overflow-x', selector:ws,
+        detail:'element ('+Math.round(widest.getBoundingClientRect().width)+'px) exceeds the '+vw+'px viewport — content clipped or sideways scroll' });
     }
 
     // ── Landmark overlap: the footer sits on top of the main content.
@@ -90,8 +88,7 @@ const AUDIT_JS = `(() => {
       if (overlap > 40 && fr.top < mr.bottom - 40){
         var ms = sel(main);
         push(fixes, 'lap:'+ms, { kind:'overlap', selector:ms,
-          detail:'footer overlaps the main content by ~'+Math.round(overlap)+'px',
-          css: ms+'{position:static !important;}' });
+          detail:'footer overlaps the main content by ~'+Math.round(overlap)+'px' });
       }
     }
 
@@ -118,11 +115,18 @@ const AUDIT_JS = `(() => {
       if (sr.height < vh * 0.6) continue;
       var txt = (se.textContent||'').replace(/\\s+/g,' ').trim().length;
       var media = se.querySelector('img,video,svg,canvas,iframe,.placeholder');
-      if (txt < 60 && !media){
+      // A CSS background image is media too — a full-bleed hero with a short
+      // headline is intentional, not an empty band. Check the section and a
+      // bounded set of descendants.
+      var hasBg = false;
+      var bgEls = [se].concat(Array.prototype.slice.call(se.querySelectorAll('*'), 0, 30));
+      for (var b2=0; b2<bgEls.length; b2++){
+        if (getComputedStyle(bgEls[b2]).backgroundImage !== 'none'){ hasBg = true; break; }
+      }
+      if (txt < 60 && !media && !hasBg){
         var vs = sel(se);
         push(fixes, 'void:'+vs, { kind:'void', selector:vs,
-          detail:'section is '+Math.round(sr.height)+'px tall but holds only '+txt+' chars and no media — an empty band',
-          css: vs+'{min-height:0 !important;height:auto !important;}' });
+          detail:'section is '+Math.round(sr.height)+'px tall but holds only '+txt+' chars and no media — an empty band' });
       }
     }
 
@@ -138,7 +142,9 @@ const AUDIT_JS = `(() => {
       if (gcs.display !== 'grid' && gcs.display !== 'inline-grid') continue;
       var gpr = gp.getBoundingClientRect();
       if (gpr.width < vw * 0.6) continue; // only near-full-width grids
-      var tracks = gcs.gridTemplateColumns.split(' ').filter(function (x) { return x; }).length;
+      // Strip named grid lines ("[full-start]") before counting — they are not
+      // tracks, and counting them makes a named single-track grid look multi-track.
+      var tracks = gcs.gridTemplateColumns.replace(/\\[[^\\]]*\\]/g, ' ').split(/\\s+/).filter(function (x) { return x; }).length;
       if (tracks < 2) continue;
       var gkids = Array.prototype.filter.call(gp.children, function (c) {
         return !/SCRIPT|STYLE/.test(c.tagName) && c.getBoundingClientRect().height > 4;
@@ -150,13 +156,18 @@ const AUDIT_JS = `(() => {
         if (kr0.left < minL) minL = kr0.left;
         if (kr0.right > maxR) maxR = kr0.right;
       }
-      if (maxR - minL < gpr.width * 0.6) { // content fills < 60% of the grid → empty tracks
+      // Fire only on the actual bug shape: content fills <60% of the grid AND
+      // sits visibly off-center (jammed to one side). Centered content in a
+      // 1fr/minmax/1fr prose grid is intentional — leave it alone.
+      var contentCenter = (minL + maxR) / 2;
+      var gridCenter = gpr.left + gpr.width / 2;
+      var offCenter = Math.abs(contentCenter - gridCenter) > gpr.width * 0.1;
+      if (maxR - minL < gpr.width * 0.6 && offCenter) {
         for (var gk2 = 0; gk2 < gkids.length && gk2 < 3; gk2++) {
           var ge = gkids[gk2];
           var gsx = sel(ge);
           push(fixes, 'grid:' + gsx, { kind: 'grid-underfill', selector: gsx,
-            detail: 'sits in one column of a ' + tracks + '-track grid (' + Math.round(ge.getBoundingClientRect().width) + 'px of ' + Math.round(gpr.width) + 'px) — content jammed to one side',
-            css: gsx + '{grid-column:1 / -1 !important;}' });
+            detail: 'sits in one column of a ' + tracks + '-track grid (' + Math.round(ge.getBoundingClientRect().width) + 'px of ' + Math.round(gpr.width) + 'px) — content jammed to one side' });
         }
       }
     }
@@ -206,26 +217,69 @@ const AUDIT_JS = `(() => {
 
     return { fixes: fixes, reports: reports };
   } catch (e) {
-    return { fixes: [], reports: [] };
+    // A crashed audit is NOT a clean pass — say so.
+    return { fixes: [], reports: [], error: String((e && e.message) || e) };
   }
 })()`;
 
 type EvalPage = { evaluate: (fn: unknown, ...args: unknown[]) => Promise<unknown> };
 
+/** The audit result crosses a trust boundary: it is computed inside a page
+ *  running LLM-generated theme code. Everything is validated/sanitized here on
+ *  the Node side, and the fix CSS is DERIVED from the (whitelisted) kind — the
+ *  page never gets to author bytes that reach style.css. */
+const MAX_ITEMS = 40;
+const MAX_DETAIL = 200;
+
+/** sel() in AUDIT_JS emits body | #id | tag.class | tag (we also accept a bare
+ *  .class) — nothing else gets near style.css. */
+const SELECTOR_RE = /^(body|#[\w\\-]+|[a-z][a-z0-9]*(\.[\w\\-]+)?|\.[\w\\-]+)$/i;
+
+const KIND_CSS: Record<LayoutFix["kind"], string> = {
+  "out-of-flow": "{position:static !important;}",
+  overlap: "{position:static !important;}",
+  "overflow-x": "{max-width:100% !important;overflow-wrap:break-word;}",
+  void: "{min-height:0 !important;height:auto !important;}",
+  "grid-underfill": "{grid-column:1 / -1 !important;}",
+};
+const REPORT_KINDS = new Set(["contrast", "empty-main", "no-scroll", "php-error"]);
+
+const cleanDetail = (d: unknown): string =>
+  String(d ?? "")
+    .replace(/[\x00-\x1f\x7f]/g, " ") // no terminal-escape or comment games
+    .replace(/\*\//g, "* /")
+    .slice(0, MAX_DETAIL);
+
 /** Run the audit on the currently-loaded page. */
 export async function runAudit(page: EvalPage): Promise<AuditResult> {
   const r = (await page.evaluate(AUDIT_JS)) as AuditResult | null;
-  return r && Array.isArray(r.fixes) ? { fixes: r.fixes ?? [], reports: r.reports ?? [] } : { fixes: [], reports: [] };
+  if (!r || !Array.isArray(r.fixes) || !Array.isArray(r.reports)) {
+    return { fixes: [], reports: [], error: "audit returned no usable result" };
+  }
+  const fixes = r.fixes
+    .slice(0, MAX_ITEMS)
+    .filter((f) => f && f.kind in KIND_CSS && SELECTOR_RE.test(String(f.selector)))
+    .map((f) => ({ kind: f.kind, selector: String(f.selector), detail: cleanDetail(f.detail) }));
+  const reports = r.reports
+    .slice(0, MAX_ITEMS)
+    .filter((p) => p && REPORT_KINDS.has(String(p.kind)))
+    .map((p) => ({ kind: p.kind, selector: String(p.selector).slice(0, 100), detail: cleanDetail(p.detail) }));
+  return { fixes, reports, ...(r.error ? { error: cleanDetail(r.error) } : {}) };
 }
 
 /** Merge deterministic fixes from several surfaces into one CSS override block,
- *  deduped by selector+kind. Returns "" when there's nothing to fix. */
-export function buildAuditCss(fixesBySurface: { surface: string; fixes: LayoutFix[] }[]): string {
+ *  deduped by selector+kind. Rules already present in `existingCss` (a previous
+ *  audit pass) are skipped so repeated runs never re-append the same fix.
+ *  Returns "" when there's nothing (new) to fix. */
+export function buildAuditCss(fixesBySurface: { surface: string; fixes: LayoutFix[] }[], existingCss = ""): string {
   const byRule = new Map<string, { css: string; where: Set<string>; detail: string }>();
   for (const { surface, fixes } of fixesBySurface) {
     for (const f of fixes) {
+      if (!(f.kind in KIND_CSS) || !SELECTOR_RE.test(f.selector)) continue;
+      const css = `${f.selector}${KIND_CSS[f.kind]}`;
+      if (existingCss.includes(css)) continue;
       const key = `${f.selector}::${f.kind}`;
-      const entry = byRule.get(key) ?? { css: f.css, where: new Set<string>(), detail: f.detail };
+      const entry = byRule.get(key) ?? { css, where: new Set<string>(), detail: cleanDetail(f.detail) };
       entry.where.add(surface);
       byRule.set(key, entry);
     }

@@ -103,13 +103,14 @@ export async function runFix(cfg: Config, outDir: string): Promise<FixReport> {
     // before spending vision on taste.
     log.step("Auditing layout (deterministic)");
     const audit = await auditTargets(browser, server.baseUrl, targets, note);
-    const auditCss = buildAuditCss(audit.fixesBySurface);
-    auditFixCount = new Set(audit.fixesBySurface.flatMap((s) => s.fixes.map((f) => `${f.selector}::${f.kind}`))).size;
+    const currentCss = fs.readFileSync(cssPath, "utf8");
+    const auditCss = buildAuditCss(audit.fixesBySurface, currentCss);
+    auditFixCount = auditCss.split("\n").filter((l) => l.endsWith("}") && !l.startsWith("/*")).length;
     if (auditCss) {
-      fs.writeFileSync(cssPath, fs.readFileSync(cssPath, "utf8").trimEnd() + "\n" + auditCss);
+      fs.writeFileSync(cssPath, currentCss.trimEnd() + "\n" + auditCss);
       log.ok(`applied ${auditFixCount} deterministic layout fix(es)`);
     } else {
-      log.info("layout audit: no structural defects");
+      log.info("layout audit: no structural defects (or already fixed in a previous pass)");
     }
     for (const r of audit.reports) log.warn(`${r.kind}: ${r.detail}`);
 

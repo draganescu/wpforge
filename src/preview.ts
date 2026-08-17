@@ -184,17 +184,34 @@ export async function startServer(
     ...(opts.wp ? ["--wp", opts.wp] : []),
     ...mounts,
     // WP_DEBUG must come AFTER the mounts (its array flag would otherwise eat them).
-    ...(opts.debug ? ["--define-bool", "WP_DEBUG", "true", "--define-bool", "WP_DEBUG_DISPLAY", "true"] : []),
+    // WP_DISABLE_FATAL_ERROR_HANDLER: without it WordPress's fatal handler still
+    // swallows the error into the generic critical-error page, WP_DEBUG or not.
+    ...(opts.debug
+      ? [
+          "--define-bool", "WP_DEBUG", "true",
+          "--define-bool", "WP_DEBUG_DISPLAY", "true",
+          "--define-bool", "WP_DISABLE_FATAL_ERROR_HANDLER", "true",
+        ]
+      : []),
   ];
 
   const proc = spawn("node", args, { stdio: ["ignore", "pipe", "pipe"] });
   return await waitForReady(proc, port, !!opts.verbose);
 }
 
-/** Pull a PHP fatal out of Playground's boot output, if present. */
+/** Pull a PHP fatal out of Playground's boot output, if present. Requires PHP
+ *  context (".php" path or "on line") in the match so the CLI's own Node-side
+ *  crashes ("Uncaught TypeError: ...") are never misattributed to the user's
+ *  generated PHP. */
 export function extractPhpFatal(text: string): string | null {
-  const m = text.match(/(?:Fatal error:\s*)?Uncaught [A-Za-z]+Error:[^\n<]{0,200}/i) || text.match(/Fatal error:[^\n<]{0,200}/i);
-  return m ? m[0].replace(/\s+/g, " ").trim() : null;
+  // Real Playground output looks like `<b>Fatal error</b>:  Uncaught Error: ...
+  // in /path/file.php:42` — tolerate the markup around "Fatal error" and a bare
+  // "Error" (not just TypeError-style prefixed ones).
+  const m =
+    text.match(/Uncaught [A-Za-z_]*Error:[^\n<]{0,200}/i) || text.match(/Fatal error[^:\n]{0,10}:[^\n<]{0,240}/i);
+  if (!m) return null;
+  const flat = m[0].replace(/\s+/g, " ").trim();
+  return /\.php|on line/i.test(flat) ? flat : null;
 }
 
 function waitForReady(proc: ChildProcess, port: number, verbose: boolean): Promise<Server> {
@@ -316,7 +333,10 @@ export async function launchBrowser(onNote?: (m: string) => void): Promise<Brows
 // stable shot, and fully remove the admin bar (login mode renders it on the
 // front end; removing the node — not just hiding it — keeps it out of the shot
 // and undoes the html margin-top WordPress adds for it).
-const PREP_FN = `() => {
+// NOTE: this must be an IIFE, not a bare arrow-function expression — puppeteer
+// evaluates a string as an expression, so `() => {...}` would produce a function
+// object and never RUN it (silently: pages would be measured mid-animation).
+const PREP_FN = `(() => {
   document.documentElement.classList.add('js');
   document.querySelectorAll('.reveal').forEach((e) => e.classList.add('is-visible'));
   const bar = document.getElementById('wpadminbar');
@@ -326,7 +346,7 @@ const PREP_FN = `() => {
   const s = document.createElement('style');
   s.textContent = 'html{margin-top:0!important} #wpadminbar{display:none!important} *{animation:none!important;transition:none!important;scroll-behavior:auto!important}';
   document.head.appendChild(s);
-}`;
+})()`;
 
 async function resolveUrl(page: Page, base: string, target: PreviewTarget): Promise<string | null> {
   if (target.url) return base + target.url;
@@ -365,15 +385,19 @@ export async function capture(
   const shots: Shot[] = [];
   const page = await browser.newPage();
   await page.setCacheEnabled(false); // so a patched style.css is re-fetched on reload
-  // First authenticated admin hit triggers the one-time seeder (admin_init).
-  await page.goto(baseUrl + "/wp-admin/", { waitUntil: "networkidle2", timeout: 60_000 }).catch(() => {});
+  // First authenticated admin hit triggers the one-time seeder (admin_init). If
+  // it fails the pages may render UNSEEDED (empty) — say so instead of silently
+  // shooting a site state that won't exist.
+  await page
+    .goto(baseUrl + "/wp-admin/", { waitUntil: "networkidle2", timeout: 60_000 })
+    .catch((e) => onNote?.(`seeder warm-up failed (${(e as Error)?.message ?? e}) — pages may render unseeded`));
   for (const t of targets) {
-    const url = await resolveUrl(page, baseUrl, t);
-    if (!url) {
-      onNote?.(`skipped ${t.surface}: no link found`);
-      continue;
-    }
     try {
+      const url = await resolveUrl(page, baseUrl, t);
+      if (!url) {
+        onNote?.(`skipped ${t.surface}: no link found`);
+        continue;
+      }
       await page.setViewport({ width: t.viewport.width, height: t.viewport.height });
       await page.goto(url, { waitUntil: "networkidle2", timeout: 30_000 });
       await page.evaluate(PREP_FN);
@@ -400,19 +424,48 @@ export async function auditTargets(
 ): Promise<{ fixesBySurface: { surface: string; fixes: LayoutFix[] }[]; reports: LayoutReport[] }> {
   const page = await browser.newPage();
   await page.setCacheEnabled(false);
-  await page.goto(baseUrl + "/wp-admin/", { waitUntil: "networkidle2", timeout: 60_000 }).catch(() => {});
   const fixesBySurface: { surface: string; fixes: LayoutFix[] }[] = [];
   const reports: LayoutReport[] = [];
+  const seenReports = new Set<string>();
+  // The seeder warm-up must succeed — auditing an UNSEEDED site would flag every
+  // not-yet-filled section as an empty band and write those "fixes" to disk.
+  try {
+    await page.goto(baseUrl + "/wp-admin/", { waitUntil: "networkidle2", timeout: 60_000 });
+  } catch (e) {
+    onNote?.(`seeder warm-up failed (${(e as Error)?.message ?? e}) — skipping the layout audit (unseeded pages would misreport)`);
+    await page.close();
+    return { fixesBySurface, reports };
+  }
   for (const t of targets) {
-    const url = await resolveUrl(page, baseUrl, t);
-    if (!url) continue;
     try {
+      const url = await resolveUrl(page, baseUrl, t);
+      if (!url) continue;
       await page.setViewport({ width: t.viewport.width, height: t.viewport.height });
-      await page.goto(url, { waitUntil: "networkidle2", timeout: 30_000 });
+      const resp = (await page.goto(url, { waitUntil: "networkidle2", timeout: 30_000 })) as
+        | { status?: () => number }
+        | null;
+      // A PHP fatal inside a template renders WordPress's critical-error page
+      // with a 500 — puppeteer doesn't throw on that. Auditing that page would
+      // pass "clean"; report the broken template instead.
+      const status = resp?.status?.();
+      if (status && status >= 500) {
+        reports.push({
+          kind: "php-error",
+          selector: t.surface,
+          detail: `HTTP ${status} rendering ${t.surface} (${url.slice(baseUrl.length) || "/"}) — a PHP error in this template`,
+        });
+        continue;
+      }
       await page.evaluate(PREP_FN);
       const res = await runAudit(page);
+      if (res.error) onNote?.(`audit ${t.surface} degraded: ${res.error}`);
       if (res.fixes.length) fixesBySurface.push({ surface: t.surface, fixes: res.fixes });
-      for (const r of res.reports) reports.push(r);
+      for (const r of res.reports) {
+        const key = `${r.kind}::${r.selector}`;
+        if (seenReports.has(key)) continue; // same finding on every surface = one line, not nine
+        seenReports.add(key);
+        reports.push(r);
+      }
     } catch (e) {
       onNote?.(`audit ${t.surface} failed: ${(e as Error)?.message ?? e}`);
     }

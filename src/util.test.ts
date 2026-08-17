@@ -27,6 +27,21 @@ test("hardenPhpFunctionNames leaves the correct function name untouched", () => 
   assert.equal(hardenPhpFunctionNames(good), good);
 });
 
+// A function_exists-guarded polyfill must survive: renaming the DEFINITION but
+// not the guard string would make the guard always pass and PHP fatal with
+// "Cannot redeclare". Definitions stay; call sites are still rewritten.
+test("hardenPhpFunctionNames never rewrites a function definition", () => {
+  const php = [
+    "if ( ! function_exists( 'load_theme_text_domain' ) ) {",
+    "  function load_theme_text_domain( $domain, $path ) { return false; }",
+    "}",
+    "load_theme_text_domain( 'my-theme', '/lang' );",
+  ].join("\n");
+  const out = hardenPhpFunctionNames(php);
+  assert.match(out, /function load_theme_text_domain\(/);
+  assert.match(out, /\bload_theme_textdomain\( 'my-theme'/);
+});
+
 // Regression: LLM-generated plugins passed PHP built-ins ('floatval') as
 // register_post_meta sanitize_callback. WordPress invokes that filter with
 // 3-4 arguments, and PHP 8 throws ArgumentCountError for internal functions
