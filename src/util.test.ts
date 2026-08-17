@@ -1,6 +1,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hardenNavMenuArgs, hardenPhpCallbacks, placeMissingShortcodes, resolvePageSlug } from "./util";
+import {
+  hardenNavMenuArgs,
+  hardenPhpCallbacks,
+  hardenPhpFunctionNames,
+  placeMissingShortcodes,
+  resolvePageSlug,
+} from "./util";
+
+// Regression: the coder model calls load_theme_text_domain() (extra underscore)
+// instead of the real load_theme_textdomain() — a Call-to-undefined-function
+// fatal that white-screens the whole site on boot.
+test("hardenPhpFunctionNames fixes load_theme_text_domain → load_theme_textdomain", () => {
+  const php = "load_theme_text_domain( 'my-theme', get_template_directory() . '/languages' );";
+  assert.match(hardenPhpFunctionNames(php), /\bload_theme_textdomain\(/);
+  assert.doesNotMatch(hardenPhpFunctionNames(php), /load_theme_text_domain\(/);
+});
+
+test("hardenPhpFunctionNames also fixes the plugin/child variants", () => {
+  assert.match(hardenPhpFunctionNames("load_plugin_text_domain('x');"), /\bload_plugin_textdomain\(/);
+  assert.match(hardenPhpFunctionNames("load_child_theme_text_domain('x');"), /\bload_child_theme_textdomain\(/);
+});
+
+test("hardenPhpFunctionNames leaves the correct function name untouched", () => {
+  const good = "load_theme_textdomain( 'my-theme', '/lang' );";
+  assert.equal(hardenPhpFunctionNames(good), good);
+});
 
 // Regression: LLM-generated plugins passed PHP built-ins ('floatval') as
 // register_post_meta sanitize_callback. WordPress invokes that filter with
