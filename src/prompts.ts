@@ -231,7 +231,7 @@ export function themeFileSpecs(brief: Brief): ThemeFileSpec[] {
       label: "front-page.php",
       surface: "front-page",
       purpose:
-        "The homepage — the most designed template. get_header(); build the composition in the FRONT-PAGE layout below, section by section, in order. Pull real data where the layout calls for it (e.g. WP_Query the primary custom post type or recent posts for a featured strip) and use wpforge_post_thumbnail() for imagery. get_footer(). This must feel art-directed, not a bare list.",
+        "The homepage — the most designed template. get_header(); build the composition in the FRONT-PAGE layout below, section by section, in order. FILL every section with real, substantial content: the hero needs an oversized headline that is a real statement (the brand's promise, not just the site title, which is already in the header), a supporting line, and a .button CTA to the main action; feature sections MUST WP_Query real data (the primary custom post type, or recent posts) and render several items with wpforge_post_thumbnail(), title, and a snippet — never an empty or single-line section. Also render the front page's own the_content() where the layout calls for an intro/about block. get_footer(). It must feel art-directed AND full — no empty bands.",
     },
     {
       path: "page.php",
@@ -322,7 +322,7 @@ export function themeFilePrompt(
 
   const layout =
     spec.surface !== "chrome" && design.layouts?.[spec.surface]
-      ? `\n${spec.surface.toUpperCase()} LAYOUT (the art director's composition for this surface — build the markup that realizes it, in this order, using the classes below):\n${design.layouts[spec.surface]}\n\nAdd the class "reveal" to the section-level blocks that should animate into view (the theme's motion script reveals them). Keep it purposeful — not every element.\n`
+      ? `\n${spec.surface.toUpperCase()} LAYOUT (the art director's composition for this surface — build the markup that realizes it, in this order, using the classes below):\n${design.layouts[spec.surface]}\n\nFILL EVERY SECTION: each block you build must contain real, visible content (heading + copy, and queried items/imagery where the layout calls for it). NEVER emit a section that renders empty or with only a heading — a section must size to its content, not stand as a blank band. If the data a block needs is unavailable, OMIT that block entirely rather than leaving a void. Do not set fixed/large min-heights that would create empty space.\nAdd the class "reveal" to the section-level blocks that should animate into view (the theme's motion script reveals them). Keep it purposeful — not every element.\n`
       : "";
 
   const user = `${briefContext(brief)}
