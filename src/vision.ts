@@ -33,10 +33,10 @@ Report ONLY clear, visible, CSS-fixable problems, such as:
 - a block that is obviously unstyled (raw bullet list, default serif, no spacing) where the rest of the page is designed
 - an image rendered enormous or distorted by CSS
 - navigation or buttons that are visually broken (collapsed, unstyled, mispositioned)
+- a section or band that is disproportionately TALL for the little content it holds — a large empty band or void where a section fails to size to its content (e.g. a near-empty full-viewport hero, or a huge mostly-blank footer). This is a CSS SIZING defect: the fix is to remove the section's fixed/min height and excess padding so it hugs its content.
 
 Do NOT report:
-- that content, text, images, or posts appear MISSING, EMPTY, or that an area is blank — that is a content/data issue, NOT a CSS defect, and CSS cannot add content. Ignore empty regions entirely.
-- broken-image placeholder icons (missing image files — not CSS).
+- that content, text, images or posts should be ADDED, or that a genuinely broken/missing image FILE is not loading — CSS cannot add content or fetch images. (A section that is too TALL for its content IS reportable, per above — that is a sizing bug, not missing content.)
 - matters of taste (font choice, "could be bolder", color preferences, whitespace opinions).
 
 If the page has no glaring CSS defect, return an empty list. Be precise about WHERE on the page and the likely CSS cause.`;
@@ -141,6 +141,7 @@ const FIX_SYSTEM = `You are a senior CSS engineer fixing GLARING, objective visu
 
 You write minimal, surgical CSS OVERRIDES (to be appended after the current stylesheet) that fix exactly the reported defects and nothing else. Rules:
 - Output ONLY raw CSS — no markdown, no code fences, no commentary.
-- Fix ONLY the listed defects (contrast/readability, overflow, overlap, unstyled blocks, mis-sized elements). Do not restyle anything not flagged.
+- Fix ONLY the listed defects (contrast/readability, overflow, overlap, unstyled blocks, mis-sized elements, oversized empty sections). Do not restyle anything not flagged.
+- For a section that is disproportionately tall for its content (a large empty band/void), remove its fixed height and min-height (set them to auto) and cut excess vertical padding so it sizes to its content — never add content, and keep a sensible amount of padding.
 - Reuse the theme's existing CSS custom properties (var(--...)) and match its aesthetic. Target the real selectors you find in the stylesheet.
 - Keep specificity just high enough to win as an override. Balanced braces, valid CSS only.`;

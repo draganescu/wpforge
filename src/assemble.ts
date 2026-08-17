@@ -91,13 +91,16 @@ export function writeForge(result: ForgeResult, cfg: Config): WriteResult {
 
   let zipPath: string | undefined;
   if (cfg.zip) {
-    zipPath = tryZip(outDir, wpContent, result.contract.themeSlug);
+    zipPath = tryZip(outDir, result.contract.themeSlug);
   }
 
   return { outDir, themeDir, pluginsDir, fileCount, zipPath };
 }
 
-function tryZip(outDir: string, wpContent: string, slug: string): string | undefined {
+/** Zip wp-content into <outDir>/<slug>.zip. Exported so the verify step can
+ *  refresh the archive after the layout audit patches style.css — otherwise the
+ *  zip would ship without the very fixes the summary reports as applied. */
+export function tryZip(outDir: string, slug: string): string | undefined {
   const zipPath = path.join(outDir, `${slug}.zip`);
   try {
     execFileSync("zip", ["-r", "-q", zipPath, "wp-content"], { cwd: outDir });

@@ -1,6 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPreviewBlueprint, previewTargets } from "./preview";
+import { buildPreviewBlueprint, extractPhpFatal, previewTargets } from "./preview";
+
+test("extractPhpFatal pulls a PHP fatal with its location out of boot output", () => {
+  const out = `<b>Fatal error</b>:  Uncaught Error: Call to undefined function load_theme_text_domain() in /wordpress/wp-content/themes/kiez-yoga/functions.php:42`;
+  const fatal = extractPhpFatal(out);
+  assert.ok(fatal);
+  assert.match(fatal!, /Call to undefined function/);
+  assert.match(fatal!, /functions\.php/);
+});
+
+test("extractPhpFatal ignores the CLI's own Node-side crashes (no PHP context)", () => {
+  assert.equal(extractPhpFatal("Uncaught TypeError: Cannot read properties of undefined (reading 'mount')"), null);
+});
+
+test("extractPhpFatal returns null for clean output", () => {
+  assert.equal(extractPhpFatal("Ready! WordPress is running on http://127.0.0.1:9400"), null);
+});
 
 test("buildPreviewBlueprint activates theme then plugins in order, logs in, lands on admin", () => {
   const bp = buildPreviewBlueprint("acme", ["acme-content-model", "acme-contact-form", "acme-seed"]);

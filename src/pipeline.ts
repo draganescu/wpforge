@@ -383,5 +383,24 @@ Tags: classic-theme, custom-menu, featured-images, ${(design.vibe ?? []).join(",
   padding: 0;
 }
 `;
-  return header + "\n" + (design.styleCss ?? "").trim() + "\n" + navReset;
+  // Universal correctness foundation: deterministic layout guards the design
+  // layers on top of but can't break. Media never overflow their column, the
+  // page never scrolls sideways, the body stays in normal flow. Site-specific
+  // violations (a generated section going position:fixed, a tall empty band)
+  // are caught by the layout audit, which appends targeted overrides.
+  const foundation = `
+/* wpforge foundation: universal correctness guards */
+*, *::before, *::after { box-sizing: border-box; }
+/* no height:auto on iframes: they have no intrinsic ratio, so auto would
+   collapse embeds (YouTube, maps) to the 150px default */
+img, svg, video, canvas { max-width: 100%; height: auto; }
+iframe { max-width: 100%; }
+html, body { overflow-x: clip; max-width: 100%; }
+body { position: static; }
+/* .container is contractually the centered max-width wrapper — if the design
+   drops it into a CSS grid it must span every column, never sit in one track
+   (which jams all content into a sliver and leaves the rest of the row empty). */
+.container { grid-column: 1 / -1; }
+`;
+  return header + "\n" + (design.styleCss ?? "").trim() + "\n" + navReset + foundation;
 }

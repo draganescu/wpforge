@@ -51,7 +51,15 @@ import {
 } from "./prompts-design";
 import { validateCss, validateMotionJs } from "./designGuards";
 import { fn } from "./placeholder";
-import { hardenNavMenuArgs, hardenPhpCallbacks, pLimit, postTypeKey, resolvePageSlug, slugify } from "./util";
+import {
+  hardenNavMenuArgs,
+  hardenPhpCallbacks,
+  hardenPhpFunctionNames,
+  pLimit,
+  postTypeKey,
+  resolvePageSlug,
+  slugify,
+} from "./util";
 
 // Generous ceilings: GLM-4.7 is a reasoning model, so its thinking tokens share
 // the max_tokens budget with the actual output. Too low = the JSON/code gets
@@ -565,7 +573,7 @@ export async function stepThemeFile(
     label: `theme:${spec.path}`,
   });
   return {
-    file: { path: spec.path, content: hardenNavMenuArgs(hardenPhpCallbacks(r.text)) },
+    file: { path: spec.path, content: hardenNavMenuArgs(hardenPhpCallbacks(hardenPhpFunctionNames(r.text))) },
     metric: { label: `theme/${spec.path}`, ms: r.ms, tokens: r.completionTokens, ok: true },
   };
 }
@@ -585,7 +593,7 @@ export async function stepContentModel(
     label: "content-model",
   });
   return {
-    plugin: { slug, name: `${contract.themeName} Content Model`, files: [{ path: `${slug}.php`, content: hardenPhpCallbacks(r.text) }] },
+    plugin: { slug, name: `${contract.themeName} Content Model`, files: [{ path: `${slug}.php`, content: hardenPhpCallbacks(hardenPhpFunctionNames(r.text)) }] },
     metric: { label: `plugin/${slug}`, ms: r.ms, tokens: r.completionTokens, ok: true },
   };
 }
@@ -606,7 +614,7 @@ export async function stepFeaturePlugin(
     label: `plugin:${slug}`,
   });
   return {
-    plugin: { slug, name: feature.name, files: [{ path: `${slug}.php`, content: hardenPhpCallbacks(r.text) }] },
+    plugin: { slug, name: feature.name, files: [{ path: `${slug}.php`, content: hardenPhpCallbacks(hardenPhpFunctionNames(r.text)) }] },
     metric: { label: `plugin/${slug}`, ms: r.ms, tokens: r.completionTokens, ok: true },
   };
 }

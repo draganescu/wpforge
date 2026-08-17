@@ -181,6 +181,30 @@ export function hardenPhpCallbacks(php: string): string {
   );
 }
 
+/** WordPress core function-name hallucinations the coder model produces — the
+ *  real functions are one word ("textdomain"), but the model often writes
+ *  "text_domain" with an extra underscore. A call to a non-existent function is
+ *  a hard PHP fatal that white-screens the whole site, so we rewrite the known
+ *  ones deterministically. */
+const PHP_FUNCTION_TYPOS: Record<string, string> = {
+  load_theme_text_domain: "load_theme_textdomain",
+  load_child_theme_text_domain: "load_child_theme_textdomain",
+  load_plugin_text_domain: "load_plugin_textdomain",
+  load_muplugin_text_domain: "load_muplugin_textdomain",
+};
+
+export function hardenPhpFunctionNames(php: string): string {
+  let out = php;
+  for (const [bad, good] of Object.entries(PHP_FUNCTION_TYPOS)) {
+    // Never rewrite a DEFINITION (`function load_theme_text_domain(`): if the
+    // model shipped a function_exists-guarded polyfill, renaming the definition
+    // but not the guard string would manufacture a redeclare fatal. Call sites
+    // still get rewritten to the real WP function, which always exists.
+    out = out.replace(new RegExp(`(?<!function\\s{1,5})\\b${bad}\\s*\\(`, "g"), `${good}(`);
+  }
+  return out;
+}
+
 /** Repair the known wp_nav_menu drift: the class vocabulary defines .nav-menu
  *  as the menu <ul> (and the stylesheet styles it that way), but header.php
  *  models sometimes emit 'container_class' => 'nav-menu' — a wrapper div —
